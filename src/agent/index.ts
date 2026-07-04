@@ -6,6 +6,7 @@ import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
 import { ChatOpenAI } from "@langchain/openai";
 import { ChatOpenRouter } from "@langchain/openrouter";
 import { createDeepAgent, LocalShellBackend } from "deepagents";
+import { toolRetryMiddleware } from "langchain";
 import { loadOpenWikiEnv, openWikiEnvDir } from "../env.js";
 import { createSystemPrompt, createUserPrompt } from "./prompt.js";
 import type {
@@ -188,6 +189,22 @@ async function runOpenWikiAgentCore(
       virtualMode: true,
     }),
     systemPrompt: createSystemPrompt(command),
+    // Luneflow patch (upstream: langchain-ai/openwiki#81): a tool call whose
+    // arguments fail schema validation (e.g. the model calls edit_file with
+    // old_string:"" and no new_string when creating a page) used to escape as
+    // a thrown error and abort the WHOLE run with exit 1, discarding minutes
+    // of work. Surface it back to the model as a recoverable error message
+    // instead, so it corrects the call and the run completes. maxRetries: 1 —
+    // replaying identical invalid args can never succeed; the value is in the
+    // onFailure message reaching the model.
+    middleware: [
+      toolRetryMiddleware({
+        maxRetries: 1,
+        onFailure: (error: Error) =>
+          `Tool call failed: ${error.message}. Fix the arguments and call again. ` +
+          `Reminder: edit_file requires BOTH old_string and new_string; to CREATE a new file, use write_file instead.`,
+      }),
+    ],
   });
   emitDebug(options, "agent=created");
 
